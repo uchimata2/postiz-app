@@ -1,3 +1,4 @@
+import { textModel } from '@gitroom/nestjs-libraries/openai/ai.models';
 import {
   Logger,
   Controller,
@@ -60,7 +61,7 @@ export class CopilotController {
       cors: copilotCors(),
       runtime: new CopilotRuntime(),
       serviceAdapter: new OpenAIAdapter({
-        model: 'gpt-6.2-sol',
+        model: textModel('gpt-6.2-sol'),
       }),
     });
 
@@ -106,7 +107,7 @@ export class CopilotController {
       cors: copilotCors(),
       runtime,
       serviceAdapter: new OpenAIAdapter({
-        model: 'gpt-6.2-sol',
+        model: textModel('gpt-6.2-sol'),
       }),
     });
 

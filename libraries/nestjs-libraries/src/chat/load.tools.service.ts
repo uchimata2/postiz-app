@@ -1,3 +1,4 @@
+import { agentModel } from '@gitroom/nestjs-libraries/openai/ai.models';
 import { Injectable } from '@nestjs/common';
 import { Agent } from '@mastra/core/agent';
 import { openai } from '@ai-sdk/openai';
@@ -117,7 +118,7 @@ export class LoadToolsService {
       )}
 `;
       },
-      model: openai('gpt-6.2-sol'),
+      model: openai(agentModel('gpt-6.2-sol')),
       tools,
       memory: new Memory({
         storage: pStore,

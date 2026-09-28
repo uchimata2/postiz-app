@@ -1,3 +1,4 @@
+import { textModel } from '@gitroom/nestjs-libraries/openai/ai.models';
 import { Injectable } from '@nestjs/common';
 import { AutopostRepository } from '@gitroom/nestjs-libraries/database/prisma/autopost/autopost.repository';
 import { AutopostDto } from '@gitroom/nestjs-libraries/dtos/autopost/autopost.dto';
@@ -40,7 +41,7 @@ interface WorkflowChannelsState {
 
 const model = new ChatOpenAI({
   apiKey: process.env.OPENAI_API_KEY || 'sk-proj-',
-  model: 'gpt-6.2-sol',
+  model: textModel('gpt-6.2-sol'),
 });
 
 const generateContent = z.object({
