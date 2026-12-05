@@ -101,4 +101,12 @@ export class YoutubeSettingsDto {
       'Discloses that the video has realistic altered or AI generated content (YouTube shows its altered or synthetic content label). YouTube asks for it only when the content looks realistic, not for animation or clearly unrealistic content.',
   })
   made_with_ai?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @JSONSchema({
+    description:
+      "The id of one of the channel's own playlists: the uploaded video is added to it. The ids come from the channel's \"playlists\" tool. Leave it out, or empty, for no playlist.",
+  })
+  playlist?: string;
 }

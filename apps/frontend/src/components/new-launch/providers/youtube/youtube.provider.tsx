@@ -16,6 +16,7 @@ import { Checkbox } from '@gitroom/react/form/checkbox';
 import { YoutubePreview } from '@gitroom/frontend/components/new-launch/providers/youtube/youtube.preview';
 import { useIntegration } from '@gitroom/frontend/components/launches/helpers/use.integration';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
+import { YoutubePlaylist } from '@gitroom/frontend/components/new-launch/providers/youtube/youtube.playlist';
 const type = [
   {
     label: 'Public',
@@ -106,6 +107,7 @@ const YoutubeSettings: FC = () => {
           </option>
         ))}
       </Select>
+      <YoutubePlaylist {...register('playlist')} />
       <MediumTags label="Tags" {...register('tags')} />
       <div className="mt-[18px]">
         <Checkbox

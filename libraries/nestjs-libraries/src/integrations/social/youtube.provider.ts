@@ -28,6 +28,12 @@ import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/s
 import { setHeartbeatDetails } from '@gitroom/nestjs-libraries/temporal/temporal.heartbeat';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
+import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
+
+// A failed playlist add never loses the published video: the post keeps its
+// id and URL, and this message shows on it.
+const PLAYLIST_FAILURE =
+  'Your video was uploaded to YouTube successfully, but we could not add it to the playlist';
 
 const clientAndYoutube = () => {
   const client = new google.auth.OAuth2({
@@ -252,6 +258,30 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       };
     }
 
+    if (body.includes('playlistNotFound')) {
+      return {
+        type: 'bad-body',
+        value: `${PLAYLIST_FAILURE}: the playlist no longer exists. Choose another one in the YouTube settings, and add this video to it in YouTube Studio.`,
+      };
+    }
+
+    if (body.includes('playlistContainsMaximumNumberOfVideos')) {
+      return {
+        type: 'bad-body',
+        value: `${PLAYLIST_FAILURE}: the playlist is full.`,
+      };
+    }
+
+    if (
+      body.includes('playlistOperationUnsupported') ||
+      body.includes('playlistItemsNotAccessible')
+    ) {
+      return {
+        type: 'bad-body',
+        value: `${PLAYLIST_FAILURE}: this channel cannot add videos to that playlist. Choose one of the channel's own playlists.`,
+      };
+    }
+
     if (body.includes('youtube.thumbnail')) {
       return {
         type: 'bad-body',
@@ -466,6 +496,84 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   // always be asked whether the video was created (the "unknown outcome" cure).
   // ---------------------------------------------------------------------------
   // YouTube requires chunk sizes to be a multiple of 256KB (except the last).
+  @Tool({
+    description:
+      "List of the channel's own playlists, for the playlist setting",
+    dataSchema: [],
+  })
+  async playlists(accessToken: string) {
+    const playlists: { id: string; name: string; videos: number }[] = [];
+    let pageToken = '';
+
+    // 50 per page; stop after 20 pages so a bad page token can never loop
+    for (let page = 0; page < 20; page++) {
+      const { items, nextPageToken } = await (
+        await this.fetch(
+          'https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true&maxResults=50' +
+            (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''),
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        )
+      ).json();
+
+      playlists.push(
+        ...(items || []).map((item: any) => ({
+          id: String(item.id),
+          name: item.snippet?.title || String(item.id),
+          videos: Number(item.contentDetails?.itemCount ?? 0),
+        }))
+      );
+
+      if (!nextPageToken) {
+        break;
+      }
+      pageToken = nextPageToken;
+    }
+
+    return playlists;
+  }
+
+  // YouTube accepts the same video in a playlist more than once, and a
+  // finalizePost retried after a token refresh runs this again: add the video
+  // only when the playlist does not hold it yet.
+  private async addToPlaylist(
+    accessToken: string,
+    playlistId: string,
+    videoId: string
+  ) {
+    const headers = { Authorization: `Bearer ${accessToken}` };
+
+    const { items } = await (
+      await this.fetch(
+        `https://www.googleapis.com/youtube/v3/playlistItems?part=id&maxResults=1&playlistId=${encodeURIComponent(
+          playlistId
+        )}&videoId=${encodeURIComponent(videoId)}`,
+        { headers }
+      )
+    ).json();
+
+    if (items?.length) {
+      return;
+    }
+
+    setHeartbeatDetails('youtube: add the video to its playlist');
+    await this.fetch(
+      'https://www.googleapis.com/youtube/v3/playlistItems?part=snippet',
+      {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: JSON.stringify({
+          snippet: {
+            playlistId,
+            resourceId: { kind: 'youtube#video', videoId },
+          },
+        }),
+      }
+    );
+  }
+
   private static readonly YOUTUBE_CHUNK_SIZE = 8 * 1024 * 1024;
   // Keep each upload batch well below the 10-minute activity timeout, the
   // workflow calls finalizePost again for the remaining bytes.
@@ -725,6 +833,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           // with the one they always had
           thumbnail:
             settings?.thumbnail?.path || firstPost?.media?.[0]?.thumbnail || '',
+          playlist: settings?.playlist || '',
           postDbId: firstPost.id,
         },
       },
@@ -739,6 +848,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       path: string;
       uploadedBytes: number;
       thumbnail: string;
+      playlist?: string;
       videoId?: string;
       postDbId?: string;
       processingSince?: number;
@@ -775,6 +885,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         });
       }
 
+      // only the playlist add is left, finalizePost does it
+      if (pendingData.playlist) {
+        return {
+          status: 'ready',
+          pendingData: { ...pendingData, videoId: probe.videoId },
+        };
+      }
+
       return {
         status: 'completed',
         postId: probe.videoId,
@@ -797,6 +915,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       path: string;
       uploadedBytes: number;
       thumbnail: string;
+      playlist?: string;
       videoId?: string;
       postDbId?: string;
       processingSince?: number;
@@ -923,6 +1042,12 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
     const releaseURL = `https://www.youtube.com/watch?v=${videoId}`;
 
+    // the video is already live: a rejected thumbnail or playlist add must not
+    // lose its id and URL, and one failing does not skip the other (a token
+    // problem is left to the refresh + retry path: the thumbnail call is
+    // idempotent, the playlist add checks the playlist first)
+    const failures: string[] = [];
+
     if (pendingData.thumbnail) {
       const { client, youtube } = clientAndYoutube();
       client.setCredentials({ access_token: accessToken });
@@ -944,20 +1069,38 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           })
         );
       } catch (err) {
-        // the video is already live: a rejected thumbnail must not lose its id
-        // and URL (a token problem is left to the refresh + retry path, the
-        // thumbnail call is idempotent)
         if (err instanceof BadBody && pendingData.postDbId) {
-          throw new PublishedWithError(
-            this.identifier,
-            pendingData.postDbId,
-            videoId,
-            releaseURL,
-            err.message
-          );
+          failures.push(err.message);
+        } else {
+          throw err;
         }
-        throw err;
       }
+    }
+
+    if (pendingData.playlist) {
+      try {
+        await this.addToPlaylist(accessToken, pendingData.playlist, videoId!);
+      } catch (err) {
+        if (err instanceof BadBody && pendingData.postDbId) {
+          failures.push(
+            err.message?.startsWith(PLAYLIST_FAILURE)
+              ? err.message
+              : `${PLAYLIST_FAILURE}: ${err.message || 'YouTube refused it'}.`
+          );
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    if (failures.length && pendingData.postDbId) {
+      throw new PublishedWithError(
+        this.identifier,
+        pendingData.postDbId,
+        videoId!,
+        releaseURL,
+        failures.join(' ')
+      );
     }
 
     return {
